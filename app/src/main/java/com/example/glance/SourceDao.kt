@@ -11,6 +11,8 @@ interface SourceDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSource(source: Source): Long
 
+    @Query("SELECT * FROM Source")
+    suspend fun querySources(): List<Source>
 
     @Query("SELECT id FROM Source WHERE url = :url")
     suspend fun getSourceIdByUrl(url: String): Long?

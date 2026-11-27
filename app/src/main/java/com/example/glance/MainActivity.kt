@@ -23,80 +23,144 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.unit.dp
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
 class MainActivity : ComponentActivity() {
+
+    private lateinit var sDao: SourceDao
+    private lateinit var iDao: ItemDao
+    private lateinit var refreshPrefs: RefreshPrefs
+
+    //true while a refresh is running, so overlapping resumes don't start a second one
+    private var isRefreshing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val db = AppDatabase.getInstance(this)
-        val sDao = db.sourceDao()
-        val iDao = db.itemDao()
-        val refreshPrefs = RefreshPrefs(this)
+        sDao = db.sourceDao()
+        iDao = db.itemDao()
+        refreshPrefs = RefreshPrefs(this)
 
         setContent {
             GlanceTheme {
                 //recollects automatically whenever the Item table changes
-                val items by iDao.observeItems().collectAsState(initial = emptyList())
+                val items by iDao.observeFeed().collectAsState(initial = emptyList())
 
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    DisplayTitles(items, modifier = Modifier.padding(innerPadding))
+                    FeedList(items, modifier = Modifier.padding(innerPadding))
                 }
             }
         }
+    }
 
+    //runs after onCreate on a fresh start, and again each time the app returns to the foreground
+    override fun onResume() {
+        super.onResume()
         lifecycleScope.launch {
-            Log.d("Refresh", "Last refreshed: ${refreshPrefs.getLastRefreshed()} (0 = never)")
+            refreshIfNeeded()
+        }
+    }
 
-            //temp test of shouldRefresh
-            val testNow = 10_000L
-            Log.d("RefreshTest", "never refreshed (expect true): ${shouldRefresh(0L, testNow)}")
-            Log.d("RefreshTest", "1 min ago (expect false): ${shouldRefresh(testNow - 60, testNow)}")
-            Log.d("RefreshTest", "14m59s ago (expect false): ${shouldRefresh(testNow - 899, testNow)}")
-            Log.d("RefreshTest", "exactly 15 min ago (expect true): ${shouldRefresh(testNow - 900, testNow)}")
-            Log.d("RefreshTest", "1 hour ago (expect true): ${shouldRefresh(testNow - 3600, testNow)}")
-            Log.d("RefreshTest", "in the future (expect true): ${shouldRefresh(testNow + 500, testNow)}")
-            Log.d("RefreshTest", "real stored value: ${shouldRefresh(refreshPrefs.getLastRefreshed(), Instant.now().epochSecond)}")
+    private suspend fun refreshIfNeeded() {
+        if (isRefreshing) {
+            Log.d("Refresh", "Skipping refresh, one is already running")
+            return
+        }
 
+        val now = Instant.now().epochSecond
+        val lastRefreshed = refreshPrefs.getLastRefreshed()
 
+        if (!shouldRefresh(lastRefreshed, now)) {
+            Log.d("Refresh", "Skipping refresh, last refreshed ${now - lastRefreshed}s ago")
+            return
+        }
 
-            val bbcUrl = "https://feeds.bbci.co.uk/news/rss.xml"
+        Log.d("Refresh", "Refreshing, last refreshed: $lastRefreshed (0 = never)")
+        isRefreshing = true
+        try {
+            refresh(now)
+        } finally {
+            //runs even if refresh throws, so the flag can't get stuck on
+            isRefreshing = false
+        }
+    }
 
-            //Anything published before this is too old to keep
-            val cutoff = Instant.now().minus(30, ChronoUnit.DAYS).epochSecond
+    private suspend fun refresh(now: Long) {
+        //temp: seeds two sources until the add-source UI exists
+        seedSources()
 
-            //Returns -1 if this url already exists
-            sDao.insertSource(Source(url = bbcUrl, name = "bbc", dateAdded = System.currentTimeMillis()))
-            val sourceId = sDao.getSourceIdByUrl(bbcUrl) ?: return@launch
+        //Anything published before this is too old to keep
+        val cutoff = Instant.now().minus(30, ChronoUnit.DAYS).epochSecond
 
+        var anySucceeded = false
+
+        for (source in sDao.querySources()) {
+            val url = source.url ?: continue
+
+            //one try/catch per source, so a broken feed doesn't stop the others
             try {
-                val rssChannel = RssParser().getRssChannel(bbcUrl)
+                val rssChannel = RssParser().getRssChannel(url)
 
-                val items = rssChannel.items
-                    .mapNotNull { ItemMapper(it, sourceId) }
+                val fetched = rssChannel.items
+                    .mapNotNull { ItemMapper(it, source.id) }
                     .filter { it.publishedDate >= cutoff }
-                val results = iDao.insertItems(items)
+                val results = iDao.insertItems(fetched)
                 val skipped = results.count { it == -1L }
-                Log.d("DB", "Fetched ${rssChannel.items.size}, inserted ${items.size - skipped}, skipped $skipped duplicates")
+                Log.d("DB", "${source.name}: fetched ${rssChannel.items.size}, inserted ${fetched.size - skipped}, skipped $skipped duplicates")
 
-                //only reached if the fetch succeeded, so a failed fetch doesn't reset the clock
-                refreshPrefs.setLastRefreshed(Instant.now().epochSecond)
+                anySucceeded = true
             } catch (e: Exception) {
-                Log.w("RSS", "Fetch failed for $bbcUrl", e)
+                Log.w("RSS", "Fetch failed for $url", e)
             }
+        }
 
-            //outside the try/catch
-            val deleted = iDao.deleteItemsOlderThan(cutoff)
-            Log.d("DB", "Deleted $deleted items older than 30 days")
+        //a refresh where every source failed doesn't reset the clock
+        if (anySucceeded) {
+            refreshPrefs.setLastRefreshed(now)
+        }
+
+        //outside the loop, so old items still age out when offline
+        val deleted = iDao.deleteItemsOlderThan(cutoff)
+        Log.d("DB", "Deleted $deleted items older than 30 days")
+    }
+
+    //temp: delete this function and its call once sources come from the UI
+    private suspend fun seedSources() {
+        val added = System.currentTimeMillis()
+        sDao.insertSource(Source(url = "https://feeds.bbci.co.uk/news/rss.xml", name = "bbc", dateAdded = added))
+        sDao.insertSource(Source(url = "https://feeds.npr.org/1001/rss.xml", name = "npr", dateAdded = added))
+    }
+}
+
+private val rowDateFormat = DateTimeFormatter.ofPattern("MMM d, h:mm a")
+
+private fun formatDate(epochSeconds: Long): String =
+    Instant.ofEpochSecond(epochSeconds)
+        .atZone(ZoneId.systemDefault())
+        .format(rowDateFormat)
+
+@Composable
+fun FeedList(itemList: List<ItemWithSource>, modifier: Modifier = Modifier) {
+    LazyColumn(modifier = modifier) {
+        items(itemList, key = { it.id }) { item ->
+            FeedRow(item)
         }
     }
 }
 
 @Composable
-fun DisplayTitles(itemList: List<Item>, modifier: Modifier = Modifier) {
-    LazyColumn(modifier = modifier) {
-        items(itemList, key = { it.id }) { item ->
-            Text(text = item.title)
-        }
+fun FeedRow(item: ItemWithSource) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(text = item.title, style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = "${item.sourceName ?: "Unknown source"} · ${formatDate(item.publishedDate)}",
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }

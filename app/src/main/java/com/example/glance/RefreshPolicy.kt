@@ -7,7 +7,7 @@ fun shouldRefresh(
     now: Long,
     minIntervalSeconds: Long = REFRESH_INTERVAL_SECONDS
 ): Boolean {
-    if (lastRefreshed == 0L) return true      // never refreshed
-    if (lastRefreshed > now) return true      // stored time is in the future, clock was changed
+    if (lastRefreshed == 0L) return true      //never refreshed
+    if (lastRefreshed > now) return true      //stored time is in the future, clock was changed
     return now - lastRefreshed >= minIntervalSeconds
 }
