@@ -29,6 +29,19 @@ import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var sDao: SourceDao
@@ -53,7 +66,19 @@ class MainActivity : ComponentActivity() {
                 val items by iDao.observeFeed().collectAsState(initial = emptyList())
 
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    FeedList(items, modifier = Modifier.padding(innerPadding))
+                    Column(modifier = Modifier.padding(innerPadding)) {
+                        AddSourceBar(onAddClicked = { url ->
+                            lifecycleScope.launch {
+                                val channel = tryFetchFeed(url)
+                                if (channel != null) {
+                                    Log.d("AddSource", "Valid feed: '${channel.title}' with ${channel.items.size} items")
+                                } else {
+                                    Log.d("AddSource", "Invalid feed: '$url'")
+                                }
+                            }
+                        })
+                        FeedList(items, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -162,5 +187,29 @@ fun FeedRow(item: ItemWithSource) {
             text = "${item.sourceName ?: "Unknown source"} · ${formatDate(item.publishedDate)}",
             style = MaterialTheme.typography.bodySmall
         )
+    }
+}
+
+@Composable
+fun AddSourceBar(onAddClicked: (String) -> Unit, modifier: Modifier = Modifier) {
+    var urlText by rememberSaveable { mutableStateOf("") }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = urlText,
+            onValueChange = { urlText = it },
+            label = { Text("Feed URL") },
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Button(onClick = { onAddClicked(urlText.trim()) }) {
+            Text("Add")
+        }
     }
 }
