@@ -25,8 +25,23 @@ interface ItemDao {
            Source.name AS sourceName
     FROM Item
     JOIN Source ON Item.sourceId = Source.id
+    WHERE :sourceId IS NULL OR Item.sourceId = :sourceId
     ORDER BY Item.publishedDate DESC
+    """)
+    fun observeFeed(sourceId: Long?): Flow<List<ItemWithSource>>
+
+    @Query("""
+    SELECT Item.id AS id,
+           Item.title AS title,
+           Item.author AS author,
+           Item.link AS link,
+           Item.publishedDate AS publishedDate,
+           Item.description AS description,
+           Source.name AS sourceName
+    FROM Item
+    JOIN Source ON Item.sourceId = Source.id
+    WHERE Item.id = :itemId
 """)
-    fun observeFeed(): Flow<List<ItemWithSource>>
+    fun observeItemDetail(itemId: Long): Flow<ItemDetail?>
 
 }

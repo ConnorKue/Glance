@@ -10,5 +10,7 @@ data class Source(
     val id: Long = 0,
     val url: String?,
     val name: String?,
-    val dateAdded: Long
+    val dateAdded: Long,
+    val lastFetchFailed: Boolean = false
 )
+
